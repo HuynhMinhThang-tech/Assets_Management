@@ -87,6 +87,96 @@ export function listPriceRows(state: UserFinancialState, today: string): PriceRo
   );
 }
 
+/**
+ * Gom các dòng cùng mã (nhiều lô mua cùng một cổ phiếu/CCQ/vàng SJC) thành một nhóm để hiển thị
+ * MỘT dòng nhập giá thay vì lặp lại mỗi lô – vì giá thị trường của một mã chỉ có một, không phụ
+ * thuộc vào việc bạn mua bao nhiêu lần. Dòng không có mã tự động (mode 'total'/'readonly', hoặc
+ * tài sản khác không gắn mã) giữ nguyên một nhóm riêng cho từng tài sản.
+ */
+export interface PriceRowGroup {
+  /** quoteMapKey khi gom theo mã; "single:<assetId>" khi là một tài sản riêng lẻ. */
+  key: string;
+  rows: PriceRow[];
+  quoteKey: { kind: PriceKind; symbol: string } | null;
+}
+
+export function groupPriceRows(rows: PriceRow[]): PriceRowGroup[] {
+  const groups: PriceRowGroup[] = [];
+  const byKey = new Map<string, PriceRowGroup>();
+  for (const r of rows) {
+    const k = r.mode === 'unit' && r.quoteKey ? quoteMapKey(r.quoteKey.kind, r.quoteKey.symbol) : `single:${r.asset.id}`;
+    let g = byKey.get(k);
+    if (!g) {
+      g = { key: k, rows: [], quoteKey: r.mode === 'unit' ? r.quoteKey : null };
+      byKey.set(k, g);
+      groups.push(g);
+    }
+    g.rows.push(r);
+  }
+  return groups;
+}
+
+export interface PriceGroupSummary {
+  name: string;
+  unit: string | null;
+  allowDecimal: boolean;
+  quantity: number;
+  totalCost: number;
+  /** Giá mỗi đơn vị bình quân = tổng giá trị hiện tại / tổng số lượng (đại diện cho cả nhóm). */
+  currentUnitPrice: number | null;
+  totalValue: number;
+  lastValuationDate: string;
+  staleDays: number | null;
+  staleThreshold: number | null;
+  stale: boolean;
+}
+
+/** Tóm tắt một nhóm để hiển thị dòng gộp: tổng số lượng, tổng giá vốn, tổng giá trị hiện tại… */
+export function summarizeGroup(g: PriceRowGroup): PriceGroupSummary {
+  const rows = g.rows;
+  const quantity = rows.reduce((s, r) => s + r.quantity, 0);
+  const totalCost = rows.reduce((s, r) => s + r.asset.initialCost, 0);
+  const totalValue = rows.reduce((s, r) => s + r.asset.currentValue, 0);
+  const freshest = [...rows].sort((a, b) => (b.asset.lastValuationDate || '').localeCompare(a.asset.lastValuationDate || ''))[0];
+  return {
+    name: freshest.asset.name,
+    unit: freshest.unit,
+    allowDecimal: rows.some((r) => r.allowDecimal),
+    quantity,
+    totalCost,
+    currentUnitPrice: quantity > 0 ? totalValue / quantity : null,
+    totalValue,
+    lastValuationDate: freshest.asset.lastValuationDate,
+    staleDays: rows.reduce((m, r) => Math.max(m, r.staleDays ?? 0), 0),
+    staleThreshold: freshest.staleThreshold,
+    stale: rows.some((r) => r.stale),
+  };
+}
+
+export interface GroupPreviewValue {
+  total: number;
+  pnl: number;
+  pnlPct: number | null;
+  changePct: number | null;
+}
+
+/** Xem trước khi nhập MỘT đơn giá áp cho CẢ NHÓM (mọi lô cùng mã): tổng giá trị và lãi/lỗ cộng theo từng lô. */
+export function previewGroupValue(g: PriceRowGroup, unitPrice: number): GroupPreviewValue {
+  let total = 0, cost = 0, curTotal = 0;
+  for (const r of g.rows) {
+    total += totalFromUnitPrice(r.quantity, unitPrice);
+    cost += r.asset.initialCost;
+    curTotal += r.asset.currentValue;
+  }
+  const pnl = total - cost;
+  return {
+    total,
+    pnl,
+    pnlPct: cost > 0 ? (pnl / cost) * 100 : null,
+    changePct: curTotal > 0 ? ((total - curTotal) / curTotal) * 100 : null,
+  };
+}
+
 /** Các mã cần hỏi máy chủ, gom theo loại. */
 export function collectQuoteRequests(rows: PriceRow[]): Record<PriceKind, string[]> {
   const out: Record<PriceKind, Set<string>> = { stock: new Set(), fund: new Set(), gold: new Set() };

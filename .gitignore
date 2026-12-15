@@ -1,8 +1,12 @@
 node_modules/
 build/
 dist/
+tests/dist/
+tests/e2e-failures.txt
 coverage/
 .DS_Store
 *.log
+__pycache__/
+*.pyc
 .env*
 !.env.example

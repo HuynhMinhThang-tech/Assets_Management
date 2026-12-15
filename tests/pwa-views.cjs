@@ -146,8 +146,11 @@ const log = (ok, id, name, extra = '') => { ok ? pass++ : fail++; console.log(`$
   await go(page, 3);
   log(await noOverflow(page), 'L1', 'Ví: không tràn ngang');
   log((await page.locator('[data-pwa-wallet-hero]').count()) === 1 && (await page.locator('table').count()) === 0, 'L2', 'Ví: khối số dư + thao tác, KHÔNG còn bảng sổ cái');
+  log((await page.locator('[data-range]').inputValue()) === 'this_month', 'L2b', 'Nhật ký dòng tiền mặc định lọc "Tháng này"');
+  // Mặc định lọc "Tháng này": dữ liệu mẫu nằm ở các tháng trước nên trước hết chuyển về "Mọi thời gian" để đếm đủ 7 giao dịch.
+  await page.selectOption('[data-range]', 'all'); await page.waitForTimeout(150);
   const nTx = await page.locator('[data-tx]').count();
-  log(nTx === 7, 'L3', 'Nhật ký: 7 giao dịch dạng thẻ, gom theo ngày', String(nTx));
+  log(nTx === 7, 'L3', 'Nhật ký: 7 giao dịch dạng thẻ, gom theo ngày (sau khi chọn "Mọi thời gian")', String(nTx));
   await page.selectOption('[data-ledger-type]', 'debt_payment'); await page.waitForTimeout(150);
   log((await page.locator('[data-tx]').count()) === 2, 'L4', 'Danh sách thả xuống \"Trả nợ\" lọc còn 2 giao dịch');
   await page.selectOption('[data-ledger-type]', 'all');
@@ -223,6 +226,7 @@ const log = (ok, id, name, extra = '') => { ok ? pass++ : fail++; console.log(`$
     await wp.getByText('Khoản nợ & Lịch trả', { exact: true }).first().evaluate((b) => b.closest('button,a').click()); await wp.waitForTimeout(300);
     log((await wp.locator('[data-pwa-debt]').count()) === 0 && (await wp.locator('[data-pwa-debts-summary]').count()) === 0, 'X3', 'Bản web: tab Khoản nợ không có khối của app');
     await wp.getByText('Ví & Dòng tiền', { exact: true }).first().evaluate((b) => b.closest('button,a').click()); await wp.waitForTimeout(300);
+    await wp.locator('[data-range="all"]').click(); await wp.waitForTimeout(150); // mặc định "Tháng này"; dữ liệu mẫu ở tháng trước nên mở rộng ra "Mọi thời gian" để bảng có dòng
     log((await wp.locator('table').count()) >= 1 && (await wp.locator('[data-pwa-tx-list]').count()) === 0, 'X4', 'Bản web: tab Ví vẫn là bảng sổ cái cũ');
     await wp.context().close();
   }

@@ -59,10 +59,10 @@ export const WalletView: React.FC<WalletViewProps> = ({
   const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
   const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
   const [filterType, setFilterType] = useState<string>('all');
-  // Bộ lọc thời gian: lọc nhanh (tháng này, quý này…) hoặc tự chọn Từ ngày – Đến ngày
-  const [rangePreset, setRangePreset] = useState<RangePreset>('all');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  // Bộ lọc thời gian: mặc định "Tháng này" (xem tháng/kỳ khác thì chọn nhanh hoặc bấm "Tùy chọn" để tự chọn Từ ngày – Đến ngày).
+  const [rangePreset, setRangePreset] = useState<RangePreset>('this_month');
+  const [dateFrom, setDateFrom] = useState(() => rangeForPreset('this_month', todayLocalStr()).from);
+  const [dateTo, setDateTo] = useState(() => rangeForPreset('this_month', todayLocalStr()).to);
   const [isIncomeOpen, setIsIncomeOpen] = useState(false);
   const [incomeType, setIncomeType] = useState<IncomeParams['type']>('dividend');
   const [incomeAssetId, setIncomeAssetId] = useState('');
@@ -359,7 +359,7 @@ export const WalletView: React.FC<WalletViewProps> = ({
           </div>
         </div>
 
-        {/* Bộ lọc thời gian */}
+        {/* Bộ lọc thời gian: các kỳ nhanh + "Tùy chọn" mở Từ ngày/Đến ngày ngay tại đây (không hiện hai ô ngày khi đã chọn một kỳ có sẵn) */}
         <div className="px-4 py-3 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1 text-xs bg-slate-100 p-1 rounded-lg w-fit">
             {RANGE_PRESETS.map((p) => (
@@ -377,45 +377,51 @@ export const WalletView: React.FC<WalletViewProps> = ({
                 {p.label}
               </button>
             ))}
+            <button
+              type="button"
+              data-range="custom"
+              onClick={() => setRangePreset('custom')}
+              className={`px-2.5 py-1 rounded text-xs font-medium transition-colors ${
+                rangePreset === 'custom' ? 'bg-white text-slate-900 font-semibold ' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              Tùy chọn…
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label htmlFor="ledger-from" className="font-semibold text-slate-700">
-              Từ ngày
-            </label>
-            <input
-              id="ledger-from"
-              type="date"
-              value={dateFrom}
-              max={todayLocalStr()}
-              aria-invalid={rangeInvalid ? true : undefined}
-              onChange={(e) => {
-                setDateFrom(e.target.value);
-                setRangePreset('custom');
-              }}
-              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
-            />
-            <label htmlFor="ledger-to" className="font-semibold text-slate-700">
-              Đến ngày
-            </label>
-            <input
-              id="ledger-to"
-              type="date"
-              value={dateTo}
-              max={todayLocalStr()}
-              aria-invalid={rangeInvalid ? true : undefined}
-              onChange={(e) => {
-                setDateTo(e.target.value);
-                setRangePreset('custom');
-              }}
-              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
-            />
-            {rangeInvalid && (
-              <span role="alert" className="text-[11px] font-medium text-rose-600">
-                Ngày bắt đầu phải trước ngày kết thúc.
-              </span>
-            )}
-          </div>
+          {rangePreset === 'custom' && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label htmlFor="ledger-from" className="font-semibold text-slate-700">
+                Từ ngày
+              </label>
+              <input
+                id="ledger-from"
+                type="date"
+                value={dateFrom}
+                max={todayLocalStr()}
+                aria-invalid={rangeInvalid ? true : undefined}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+              />
+              <label htmlFor="ledger-to" className="font-semibold text-slate-700">
+                Đến ngày
+              </label>
+              <input
+                id="ledger-to"
+                type="date"
+                value={dateTo}
+                max={todayLocalStr()}
+                aria-invalid={rangeInvalid ? true : undefined}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+              />
+              {rangeInvalid && (
+                <span role="alert" className="text-[11px] font-medium text-rose-600">
+                  Ngày bắt đầu phải trước ngày kết thúc.
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Dòng tổng cho khoảng đã lọc */}

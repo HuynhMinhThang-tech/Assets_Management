@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, FileUp, Loader2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Download, FileUp, Loader2, RefreshCw } from 'lucide-react';
 import type { AssetCategory, MarketQuote, PriceKind, UserFinancialState } from '../types/finance';
 import { formatPercent, formatVND, todayLocalStr } from '../utils/calculations';
 import { api } from '../utils/api';
 import {
-  ANOMALY_PCT, buildPriceTemplateCsv, collectQuoteRequests, isAnomalous, listPriceRows, parsePriceCsv, planImport, previewValue,
-  quoteMapKey, quotesToMap, suggestFromQuote,
+  ANOMALY_PCT, buildPriceTemplateCsv, collectQuoteRequests, groupPriceRows, isAnomalous, listPriceRows, parsePriceCsv, planImport,
+  previewGroupValue, previewValue, quoteMapKey, quotesToMap, suggestFromQuote, summarizeGroup,
 } from '../utils/priceSync';
-import type { ApplyResult, PlanItem, PriceRow, PriceSuggestion, PriceUpdate } from '../utils/priceSync';
+import type { ApplyResult, PlanItem, PriceRow, PriceRowGroup, PriceSuggestion, PriceUpdate } from '../utils/priceSync';
 import { suggestDepreciation } from '../utils/valuation';
 import { CurrencyInput } from './CurrencyInput';
 import { Modal, ModalBody, ModalFooter } from './ui/Modal';
@@ -144,6 +144,33 @@ export const PricesView: React.FC<PricesViewProps> = ({ state, onApplyPrices, la
     setSources((x) => ({ ...x, [row.asset.id]: `Khấu hao gợi ý ${d.ratePerYear}%/năm` }));
   };
 
+  // ---- Nhóm các lô cùng mã (vd. mua PLX hai lần) thành một dòng nhập giá ----
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  const saveManualGroup = async (g: PriceRowGroup) => {
+    const value = edits[g.key] || 0;
+    if (!(value > 0)) return;
+    const summary = summarizeGroup(g);
+    const pv = previewGroupValue(g, value);
+    if (isAnomalous(pv.changePct)) {
+      const ok = await dialog.confirm({
+        tone: 'warning',
+        title: 'Giá lệch nhiều so với hiện tại',
+        message: `${summary.name}: giá trị mới ${formatVND(pv.total)} lệch ${formatPercent(pv.changePct!)} so với hiện tại (${formatVND(summary.totalValue)}). Bạn chắc chắn nhập đúng?`,
+        confirmText: 'Vẫn lưu',
+      });
+      if (!ok) return;
+    }
+    const source = (sources[g.key] || '').trim() || undefined;
+    const updates: PriceUpdate[] = g.rows.map((r) => ({ assetId: r.asset.id, unitPrice: value, date: today, source }));
+    const res = onApplyPrices(updates);
+    report(res, '');
+    if (res.applied.length > 0) {
+      setEdits((e) => ({ ...e, [g.key]: 0 }));
+      setSources((x) => ({ ...x, [g.key]: '' }));
+    }
+  };
+
   // ---- Giá tự động ----
   const toUpdate = (s: PriceSuggestion): PriceUpdate => ({ assetId: s.assetId, unitPrice: s.newUnitPrice, date: s.date });
 
@@ -158,6 +185,23 @@ export const PricesView: React.FC<PricesViewProps> = ({ state, onApplyPrices, la
       if (!ok) return;
     }
     report(onApplyPrices([toUpdate(s)]), '');
+  };
+
+  const applyGroupAuto = async (g: PriceRowGroup) => {
+    const applicable = g.rows.map((r) => suggestions.get(r.asset.id)).filter((s): s is PriceSuggestion => !!s && s.status === 'ok');
+    if (applicable.length === 0) return;
+    const anomalies = applicable.filter((s) => s.anomaly);
+    if (anomalies.length > 0) {
+      const sample = anomalies[0];
+      const ok = await dialog.confirm({
+        tone: 'warning',
+        title: 'Giá tự động lệch bất thường',
+        message: `${summarizeGroup(g).name}: giá ${formatVND(sample.newUnitPrice)} lệch ${formatPercent(sample.changePct ?? 0)} so với giá đang ghi (${anomalies.length}/${applicable.length} lô). Hãy kiểm tra chia tách/thưởng cổ phiếu hoặc nhầm mã trước khi áp dụng.`,
+        confirmText: 'Vẫn áp dụng',
+      });
+      if (!ok) return;
+    }
+    report(onApplyPrices(applicable.map(toUpdate)), '');
   };
 
   const applyAllAuto = async () => {
@@ -507,6 +551,180 @@ export const PricesView: React.FC<PricesViewProps> = ({ state, onApplyPrices, la
     );
   };
 
+  /** Dòng gộp cho một mã có nhiều lô (vd. mua PLX hai lần): một ô nhập giá/một nút Lưu áp cho mọi lô cùng mã. */
+  const renderGroupRow = (g: PriceRowGroup) => {
+    const summary = summarizeGroup(g);
+    const edit = edits[g.key] || 0;
+    const pv = edit > 0 ? previewGroupValue(g, edit) : null;
+    const isOpen = !!expanded[g.key];
+    const toggle = () => setExpanded((e) => ({ ...e, [g.key]: !e[g.key] }));
+    const pnlNow = summary.totalValue - summary.totalCost;
+    const applicableSugg = g.rows.map((r) => suggestions.get(r.asset.id)).filter((s): s is PriceSuggestion => !!s && s.status === 'ok');
+    const anySugg = g.rows.map((r) => suggestions.get(r.asset.id)).find((s) => !!s) ?? null;
+    const anomalyCount = applicableSugg.filter((s) => s.anomaly).length;
+    const priceLabel = `mỗi ${summary.unit}`;
+
+    const lotList = (
+      <ul className={isPwa ? 'space-y-1.5 rounded-xl bg-slate-50 p-2.5 text-[11px]' : 'space-y-1 rounded-lg bg-slate-50 p-2 text-[11px]'}>
+        {g.rows.map((r) => (
+          <li key={r.asset.id} className="flex items-center justify-between gap-2 text-slate-600">
+            <span>{fmtQty(r.quantity)} {r.unit} · mua {fmtDate(r.asset.purchaseDate)}</span>
+            <span className="font-mono tabular-nums">
+              {formatVND(r.asset.currentValue)} <span className={tone(r.asset.currentValue - r.asset.initialCost)}>({signed(r.asset.currentValue - r.asset.initialCost)})</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    );
+
+    if (isPwa) {
+      return (
+        <div key={g.key} data-price-group-row={g.key} className="space-y-2.5 px-3.5 py-3">
+          <div className="flex items-start justify-between gap-3">
+            <button type="button" onClick={toggle} className="flex min-w-0 items-center gap-1 text-left">
+              {isOpen ? <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />}
+              <span className="min-w-0">
+                <span className="text-[14px] font-semibold leading-snug text-slate-900">{summary.name}</span>
+                <span className="ml-1.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">{g.rows.length} lô</span>
+                <div className="text-[11px] text-slate-500">
+                  {fmtQty(summary.quantity)} {summary.unit}{g.quoteKey ? ` · ${g.quoteKey.symbol}` : ''}
+                </div>
+              </span>
+            </button>
+            <div className="shrink-0 text-right">
+              <div className="font-mono text-[13px] font-bold tabular-nums text-slate-900">{formatVND(summary.currentUnitPrice ?? 0)}</div>
+              <div className="text-[10px] text-slate-400">hiện tại / {summary.unit}</div>
+            </div>
+          </div>
+          {isOpen && lotList}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-xl bg-slate-50 p-2.5 text-[11px]">
+            <div>
+              <div className="text-slate-400">Tổng giá vốn</div>
+              <div className="font-mono font-semibold tabular-nums text-slate-800">{formatVND(summary.totalCost)}</div>
+            </div>
+            <div>
+              <div className="text-slate-400">Lãi/lỗ hiện tại</div>
+              <div className={`font-mono font-semibold tabular-nums ${tone(pnlNow)}`}>{signed(pnlNow)}</div>
+            </div>
+          </div>
+          {anySugg && (
+            <div data-auto-price className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-2.5">
+              <div className="min-w-0 text-[11px] text-slate-500">
+                <div className="text-slate-400">Giá tự động</div>
+                <div className="font-mono text-[13px] font-semibold tabular-nums text-slate-900">{formatVND(anySugg.newUnitPrice)}</div>
+                <div>đóng cửa {fmtDate(anySugg.date)}</div>
+              </div>
+              {applicableSugg.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void applyGroupAuto(g)}
+                  className={`min-h-[40px] shrink-0 rounded-xl px-3.5 text-xs font-semibold text-on-accent ${anomalyCount > 0 ? 'bg-amber-600 active:bg-amber-700' : 'bg-accent active:bg-accent-hover'}`}
+                >
+                  {anomalyCount > 0 ? `Lệch – kiểm tra (${anomalyCount}/${applicableSugg.length} lô)` : `Áp dụng (${applicableSugg.length} lô)`}
+                </button>
+              )}
+            </div>
+          )}
+          <div>
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <CurrencyInput value={edit} allowDecimal={summary.allowDecimal} onChange={(v) => setEdits((e) => ({ ...e, [g.key]: v }))} invalid={false} className="h-10 w-full rounded-xl border border-slate-300 px-3 text-right text-sm focus:border-slate-500 focus:outline-none" />
+              </div>
+              <button type="button" disabled={!(edit > 0)} onClick={() => void saveManualGroup(g)} className="min-h-[40px] shrink-0 rounded-xl bg-accent px-4 text-xs font-semibold text-on-accent active:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40">
+                Lưu
+              </button>
+            </div>
+            <div className="mt-0.5 text-right text-[10px] text-slate-400">Giá mới: {priceLabel} (VND) · áp cho cả {g.rows.length} lô</div>
+          </div>
+          {pv && (
+            <div data-price-preview className="rounded-xl bg-slate-50 px-2.5 py-2 text-[11px]">
+              <span className="text-slate-500">Sau khi lưu: </span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900">{formatVND(pv.total)}</span>
+              <span className={`ml-2 font-mono font-semibold tabular-nums ${tone(pv.pnl)}`}>
+                {signed(pv.pnl)}{pv.pnlPct !== null && ` (${formatPercent(pv.pnlPct)})`}
+              </span>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <React.Fragment key={g.key}>
+        <tr data-price-group-row={g.key} className="border-t border-slate-100 align-top">
+          <td className="px-3 py-3">
+            <button type="button" onClick={toggle} className="flex items-start gap-1 text-left">
+              {isOpen ? <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" /> : <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />}
+              <span>
+                <span className="font-semibold text-slate-900">{summary.name}</span>
+                <span className="ml-1.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">{g.rows.length} lô</span>
+                <div className="text-xs text-slate-500">
+                  {fmtQty(summary.quantity)} {summary.unit}{g.quoteKey ? ` · ${g.quoteKey.symbol}` : ''}
+                </div>
+              </span>
+            </button>
+          </td>
+          <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-slate-700">
+            {formatVND(summary.totalCost)}
+            <div className="font-sans text-[11px] text-slate-400">tổng giá vốn</div>
+          </td>
+          <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-slate-900">
+            {formatVND(summary.currentUnitPrice ?? 0)}
+            <div className="font-sans text-[11px] text-slate-400">/ {summary.unit}</div>
+          </td>
+          <td className="px-3 py-3 text-right text-xs">
+            {anySugg ? (
+              <div data-auto-price>
+                <div className="font-mono font-semibold tabular-nums text-slate-900">{formatVND(anySugg.newUnitPrice)}</div>
+                <div className="text-[11px] text-slate-500">đóng cửa {fmtDate(anySugg.date)}</div>
+                {applicableSugg.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void applyGroupAuto(g)}
+                    className={`mt-1 rounded-md px-2 py-1 text-[11px] font-medium text-on-accent ${anomalyCount > 0 ? 'bg-amber-600 hover:bg-amber-700' : 'bg-accent hover:bg-accent-hover'}`}
+                  >
+                    {anomalyCount > 0 ? `Lệch – kiểm tra (${anomalyCount}/${applicableSugg.length})` : `Áp dụng (${applicableSugg.length} lô)`}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <span className="text-[11px] text-slate-400">Nhập tay</span>
+            )}
+          </td>
+          <td className="px-3 py-3">
+            <div className="flex items-start justify-end gap-2">
+              <div className="w-40">
+                <CurrencyInput value={edit} allowDecimal={summary.allowDecimal} onChange={(v) => setEdits((e) => ({ ...e, [g.key]: v }))} invalid={false} className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-right text-sm focus:border-slate-500 focus:outline-none" />
+                <div className="mt-0.5 text-right text-[11px] text-slate-400">{priceLabel} (VND) · {g.rows.length} lô</div>
+              </div>
+              <button type="button" disabled={!(edit > 0)} onClick={() => void saveManualGroup(g)} className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40">
+                Lưu
+              </button>
+            </div>
+          </td>
+          <td className="px-3 py-3 text-right font-mono text-xs tabular-nums">
+            {pv ? (
+              <div data-price-preview>
+                <div className="text-slate-900">{formatVND(pv.total)}</div>
+                <div className={`font-semibold ${tone(pv.pnl)}`}>{signed(pv.pnl)}{pv.pnlPct !== null && ` (${formatPercent(pv.pnlPct)})`}</div>
+              </div>
+            ) : (
+              <div>
+                <div className={`font-semibold ${tone(pnlNow)}`}>{signed(pnlNow)}</div>
+                <div className="font-sans text-[11px] text-slate-400">lãi/lỗ hiện tại</div>
+              </div>
+            )}
+          </td>
+        </tr>
+        {isOpen && (
+          <tr className="border-t border-slate-100">
+            <td colSpan={6} className="px-3 pb-3">{lotList}</td>
+          </tr>
+        )}
+      </React.Fragment>
+    );
+  };
+
   return (
     <div className={isPwa ? 'space-y-3' : 'space-y-6 pb-12'}>
       {isPwa && (
@@ -581,6 +799,8 @@ export const PricesView: React.FC<PricesViewProps> = ({ state, onApplyPrices, la
       {GROUPS.map((g) => {
         const list = rows.filter((r) => r.asset.category === g.category);
         if (list.length === 0) return null;
+        const rowGroups = groupPriceRows(list);
+        const renderOne = (rg: PriceRowGroup) => (rg.rows.length > 1 ? renderGroupRow(rg) : renderRow(rg.rows[0]));
         return (
           <section key={g.category} data-price-group={g.category} className="rounded-xl border border-slate-200 bg-white">
             <div className={`border-b border-slate-200 ${isPwa ? 'px-3.5' : 'px-5'} py-3`}>
@@ -588,7 +808,7 @@ export const PricesView: React.FC<PricesViewProps> = ({ state, onApplyPrices, la
               {!isPwa && <p className="text-[11px] text-slate-500">{g.hint}</p>}
             </div>
             {isPwa ? (
-              <div className="divide-y divide-slate-100" data-pwa-price-list="">{list.map(renderRow)}</div>
+              <div className="divide-y divide-slate-100" data-pwa-price-list="">{rowGroups.map(renderOne)}</div>
             ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[860px] text-sm">
@@ -602,7 +822,7 @@ export const PricesView: React.FC<PricesViewProps> = ({ state, onApplyPrices, la
                     <th className="px-3 py-2 text-right font-semibold">Lãi/lỗ</th>
                   </tr>
                 </thead>
-                <tbody>{list.map(renderRow)}</tbody>
+                <tbody>{rowGroups.map(renderOne)}</tbody>
               </table>
             </div>
             )}
